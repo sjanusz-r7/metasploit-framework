@@ -77,7 +77,7 @@ module Msf
       :Server2008_SP2_Update => "Windows Server 2008 Service Pack 2 Update",
       :Server2008_R2_SP0 => "Windows Server 2008 R2",
       :Server2008_R2_SP1 => "Windows Server 2008 R2 Service Pack 1",
-      :Server2012 => "Windows Server 2012 R2",
+      Server2012: 'Windows Server 2012',
       :Server2012_R2 => "Windows Server 2012 R2",
       :Server2016 => "Windows Server 2016",
       :Server2019 => "Windows Server 2019",
@@ -372,7 +372,10 @@ module Msf
     def self.from_target_name(name)
       return nil unless name.is_a?(String) && !name.empty?
 
-      service_packs = service_packs_from_name(name)
+      # Legacy OS prefixes are not all recognized by the family patterns
+      # below. Do not partially resolve names such as "Windows NT/XP" or
+      # "Windows NT 4.0 -> Windows 2003".
+      return nil if name.match?(%r{\b(?:nt(?:\s+[^/,]*?)?|win(?:dows)?\s*2k3?)\s*(?:/|,|\band\b|\bor\b|->|\bthrough\b|\bto\b)}i)
 
       matched = []
       remaining = name.dup
@@ -390,7 +393,16 @@ module Msf
       # versions) - not safe to tag automatically.
       return nil unless matched.length == 1
 
-      resolve_family_version(matched.first, service_packs)
+      # A product's service pack before the OS name must not qualify Windows.
+      versions = []
+      name.to_enum(:scan, matched.first[:pattern]).each do
+        os_description = name[Regexp.last_match.end(0)..]
+        return nil if abbreviated_windows_alternative?(os_description)
+
+        os_description = os_description.split(%r{/(?!\s*(?:sp\s*\d|service\s*pack\s*\d|\d+\b))|,|\band\b|\bor\b}i, 2).first.to_s
+        versions << resolve_family_version(matched.first, service_packs_from_name(os_description))
+      end
+      versions.min
     end
 
     # Resolve a matched family to a concrete version, honouring any service
@@ -419,6 +431,19 @@ module Msf
       matches += name.scan(/\bsp\s?(\d+)\b/i)
       matches.flatten.map(&:to_i).uniq
     end
+
+    # Detect shorthand alternatives in the immediate OS clause, such as
+    # "Windows Vista/7/10", without treating the application's versions in
+    # "Windows XP / IE / Adobe Reader 10/11" as Windows versions.
+    def self.abbreviated_windows_alternative?(description)
+      description.match?(%r{
+        \A
+        (?:\s+(?:sp\s*\d+|service\s*pack\s*\d+|r2))*
+        \s*(?:/|,|\band\b|\bor\b|->|\bthrough\b|\bto\b)\s*
+        (?:win(?:dows)?\s*)?(?:nt(?:\s*4(?:\.0)?)?|2k3?|2000|2003|2008|2012|2016|2019|2022|2025|7|8(?:\.1)?|10|11)\b(?!\.)
+      }ix)
+    end
+    private_class_method :abbreviated_windows_alternative?
 
     private
 
